@@ -1,0 +1,133 @@
+import logging
+from datetime import date
+
+import pytest
+
+from errors import StorageError, TrialValidationError
+from models import Phase, TrialRecord, TrialStatus
+from serialization import CsvTrialSerializer, TrialSerializer
+
+HEADER = "trial_id,title,phase,status,participants,start_date"
+GOOD_LINE = "FI-001,Добрий запис,II,active,120,2026-03-01"
+GOOD_RECORD = TrialRecord(
+    "FI-001", "Правильний запис", Phase.II, TrialStatus.ACTIVE, 120, date(2026, 3, 1)
+)
+
+
+def make_record(**overrides) -> TrialRecord:
+    fields = dict(
+        trial_id="FI-001",
+        title="Назва",
+        phase=Phase.I,
+        status=TrialStatus.PLANNED,
+        participants=0,
+        start_date=date(2026, 1, 15),
+    )
+    fields.update(overrides)
+    return TrialRecord(**fields)
+
+
+@pytest.fixture
+def serializer() -> CsvTrialSerializer:
+    return CsvTrialSerializer()
+
+
+def test_abc_cannot_be_instantiated():
+    with pytest.raises(TypeError):
+        TrialSerializer()
+
+
+def test_csv_serializer_follows_the_contract(serializer):
+    assert isinstance(serializer, TrialSerializer)
+
+
+def test_to_row_writes_enum_values_not_enum_names(serializer):
+    row = serializer.to_row(make_record(status=TrialStatus.COMPLETED, phase=Phase.III))
+    assert row["phase"] == "III"
+    assert row["status"] == "completed"
+    assert row["participants"] == "0"
+    assert row["start_date"] == "2026-01-15"
+
+
+def test_from_row_restores_real_types(serializer):
+    record = serializer.from_row(
+        {
+            "trial_id": "FI-9",
+            "title": "T",
+            "phase": "IV",
+            "status": "suspended",
+            "participants": "7",
+            "start_date": "2026-02-02",
+        }
+    )
+    assert record.phase is Phase.IV
+    assert record.status is TrialStatus.SUSPENDED
+    assert record.participants == 7 and isinstance(record.participants, int)
+    assert record.start_date == date(2026, 2, 2)
+
+
+def test_row_round_trip(serializer):
+    record = make_record(status=TrialStatus.ACTIVE, participants=45)
+    assert serializer.from_row(serializer.to_row(record)) == record
+
+
+def test_dumps_starts_with_header(serializer):
+    assert serializer.dumps([]).splitlines() == [HEADER]
+
+
+def test_text_round_trip_keeps_tricky_titles(serializer):
+    records = [
+        make_record(trial_id="A", title='З комою, і "лапками"'),
+        make_record(trial_id="B", title="Два\nрядки"),
+        make_record(trial_id="C", title="Кирилиця: їжак, ґанок"),
+    ]
+    assert serializer.loads(serializer.dumps(records)) == records
+
+
+def test_empty_text_means_no_records(serializer):
+    assert serializer.loads("") == []
+
+
+def test_header_only_means_no_records(serializer):
+    assert serializer.loads(HEADER + "\n") == []
+
+
+def test_wrong_header_raises_storage_error(serializer):
+    with pytest.raises(StorageError):
+        serializer.loads("id,name\n1,x\n")
+
+
+@pytest.mark.parametrize(
+    ("bad_line", "field"),
+    [
+        ("FI-2,Назва,V,active,5,2026-03-01", "phase"),
+        ("FI-2,Назва,II,paused,5,2026-03-01", "status"),
+        ("FI-2,Назва,II,active,п'ять,2026-03-01", "participants"),
+        ("FI-2,Назва,II,active,5.5,2026-03-01", "participants"),
+        ("FI-2,Назва,II,active,-5,2026-03-01", "participants"),
+        ("FI-2,Назва,II,active,5,01.03.2026", "start_date"),
+        ("FI-2,Назва,II,active,5", "start_date"),  # бракує поля
+        ("FI-2,Назва,II,active,5,2026-03-01,зайве", "row"),  # зайве поле
+        (",Назва,II,active,5,2026-03-01", "trial_id"),
+        ("FI-2,   ,II,active,5,2026-03-01", "title"),
+    ],
+)
+def test_bad_row_is_skipped_with_warning_and_good_rows_survive(
+    serializer, caplog, bad_line, field
+):
+    text = "\n".join([HEADER, GOOD_LINE, bad_line, GOOD_LINE.replace("FI-001", "FI-003")]) + "\n"
+
+    with caplog.at_level(logging.WARNING, logger="trial_storage.serialization"):
+        records = serializer.loads(text)
+
+    assert [r.trial_id for r in records] == ["FI-001", "FI-003"]
+    assert len(caplog.records) == 1
+    message = caplog.records[0].getMessage()
+    assert "3" in message  # номер рядка у файлі
+    assert field in message  # і поле з помилкою
+
+
+def test_from_row_error_names_the_field(serializer):
+    with pytest.raises(TrialValidationError) as exc_info:
+        serializer.from_row({"trial_id": "A", "title": "T", "phase": "XX"})
+    assert exc_info.value.field == "phase"
