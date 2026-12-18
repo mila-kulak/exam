@@ -70,3 +70,38 @@ class FileTrialRepository(TrialRepository):
         if trial_id not in self._records:
             raise TrialNotFoundError(f"{trial_id} не знайдено")
         self._apply({k: v for k, v in self._records.items() if k != trial_id})
+
+    def _apply(self, new_records: dict[str, TrialRecord]) -> None:
+        self._save(new_records)
+        self._records = new_records
+
+    def _load(self) -> dict[str, TrialRecord]:
+        try:
+            with open(self._path, encoding="utf-8", newline="") as f:
+                text = f.read()
+        except FileNotFoundError:
+            return {}
+        except (OSError, UnicodeDecodeError) as e:
+            raise StorageError(f"не вдалося прочитати {self._path}") from e
+
+        records: dict[str, TrialRecord] = {}
+        for record in self._serializer.loads(text):
+            if record.trial_id in records:
+                logger.warning("Дубль %s у файлі пропущено", record.trial_id)
+            else:
+                records[record.trial_id] = record
+        return records
+
+    def _save(self, records: dict[str, TrialRecord]) -> None:
+        text = self._serializer.dumps(records.values())
+        tmp_path = self._path.with_name(self._path.name + ".tmp")
+        try:
+            with open(tmp_path, "w", encoding="utf-8", newline="") as f:
+                f.write(text)
+                f.flush()
+                os.fsync(f.fileno())
+            os.replace(tmp_path, self._path)
+        except OSError as e:
+            with contextlib.suppress(OSError):
+                tmp_path.unlink(missing_ok=True)
+            raise StorageError(f"не вдалося записати {self._path}") from e

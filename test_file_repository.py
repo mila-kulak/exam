@@ -27,7 +27,6 @@ def make_record(trial_id: str = "FI-001", **overrides) -> TrialRecord:
 
 def open_repo(path) -> FileTrialRepository:
     return FileTrialRepository(path, CsvTrialSerializer())
--
 
 
 def test_data_survives_restart(tmp_path):

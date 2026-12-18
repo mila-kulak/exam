@@ -71,7 +71,7 @@ def repo(request, tmp_path) -> TrialRepository:
 
 def test_abc_cannot_be_instantiated():
     with pytest.raises(TypeError):
-        TrialRepository()  # type: ignore[abstract]
+        TrialRepository()
 
 
 def test_new_repository_is_empty(repo):
